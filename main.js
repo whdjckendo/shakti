@@ -12,6 +12,8 @@ import { initReader } from './reader.js';
 import { initMonitor } from './monitor.js';
 import { initMusic } from './music.js';
 import { initFixtures } from './fixtures.js';
+import { upgradeLook } from './look.js';
+let lookApi = null;
 import { initFocus } from './focus.js';
 import { liveCalendar, liveClock, liveDust, liveSmoke } from './live.js';
 
@@ -1571,6 +1573,24 @@ const paint = () => new Promise((r) => requestAnimationFrame(() => requestAnimat
       const tip = new THREE.Vector3((db.min.x + db.max.x) / 2, db.max.y, (db.min.z + db.max.z) / 2);
       liveUpdates.push(liveSmoke(scene, tip, () => Math.max(fixturesApi.level('floor'), 0.6 * fixturesApi.level('table'))));
     }
+    // photoreal look (look.js): filmic tone, reflections, lamp shadows, AO, grain.
+    // One shadow-casting light per lamp: floor lamp, desk lamp, bedside lamp.
+    const nearestLight = (node) => {
+      if (!node) return null;
+      const c = new THREE.Box3().setFromObject(node).getCenter(new THREE.Vector3());
+      let best = null, bd = Infinity;
+      scene.traverse((o) => { if (o.isPointLight) { const d = o.getWorldPosition(new THREE.Vector3()).distanceTo(c); if (d < bd) { bd = d; best = o; } } });
+      return bd < 0.6 ? best : null;
+    };
+    lookApi = upgradeLook({
+      renderer, scene, camera, composer, coarse: COARSE,
+      lamps: [
+        { light: floorFrost[0], node: root.getObjectByName('Group6') },
+        { light: deskFrost[0], node: root.getObjectByName('Group5') },
+        { light: nearestLight(root.getObjectByName('Group307')), node: root.getObjectByName('Group307') },
+      ],
+    });
+    liveUpdates.push(() => lookApi.update(performance.now() / 1000));
   }
   setProgress(1);
   if (loadText) loadText.className = 'goes';
