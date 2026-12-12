@@ -18,6 +18,33 @@ const camDur = () => (document.documentElement.classList.contains('reduce-motion
 const FLIP_DUR = 0.8;
 const SEGS = 32;             // flip leaf resolution (for the curl)
 const BLANK = 0xf3efe6;
+const PAPER = 0xf1ece2;      // uncoated paper: warm off-white, never pure white
+const READ_GLOW = 0.62;      // how much the pages light up while being read
+
+// One small tile of paper grain (fibres + tooth), repeated under every page.
+let grainTile = null;
+function paperPattern(g) {
+  if (!grainTile) {
+    const n = 256, cv = document.createElement('canvas');
+    cv.width = cv.height = n;
+    const c = cv.getContext('2d');
+    const im = c.createImageData(n, n);
+    for (let i = 0; i < n * n; i++) {
+      const v = 238 + (Math.random() - 0.5) * 9;
+      im.data[i * 4] = v + 2; im.data[i * 4 + 1] = v; im.data[i * 4 + 2] = v - 5; im.data[i * 4 + 3] = 255;
+    }
+    c.putImageData(im, 0, 0);
+    c.globalAlpha = 0.05;                            // a few faint fibres
+    for (let i = 0; i < 70; i++) {
+      c.strokeStyle = Math.random() < 0.5 ? '#8a7a66' : '#ffffff';
+      c.lineWidth = 0.6;
+      const x = Math.random() * n, y = Math.random() * n, a = Math.random() * Math.PI, l = 4 + Math.random() * 10;
+      c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); c.stroke();
+    }
+    grainTile = cv;
+  }
+  return g.createPattern(grainTile, 'repeat');
+}
 
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
@@ -53,8 +80,11 @@ export function initReader(opts) {
       const g = o.geometry, pos = g.attributes.position, idx = g.index;
       const mats = [].concat(o.material);
       const groups = g.groups.length ? g.groups : [{ start: 0, count: idx ? idx.count : pos.count, materialIndex: 0 }];
+      const uv1 = g.attributes.uv1;
       for (const gr of groups) {
         if (!mats[gr.materialIndex] || mats[gr.materialIndex].name !== opts.paperMaterial) continue;
+        const pm = mats[gr.materialIndex];
+        if (pm.lightMap && uv1) paper.light = { map: pm.lightMap, k: pm.lightMapIntensity };
         for (let i = gr.start; i < gr.start + gr.count; i += 3) {
           const ia = idx ? idx.getX(i) : i, ib = idx ? idx.getX(i + 1) : i + 1, ic = idx ? idx.getX(i + 2) : i + 2;
           a.fromBufferAttribute(pos, ia).applyMatrix4(o.matrixWorld);
@@ -62,7 +92,9 @@ export function initReader(opts) {
           c.fromBufferAttribute(pos, ic).applyMatrix4(o.matrixWorld);
           const n = new THREE.Vector3().subVectors(b, a).cross(new THREE.Vector3().subVectors(c, a)).normalize();
           if (n.y < 0.5) continue;
-          tris.push([a.clone(), b.clone(), c.clone()]);
+          const tri = [a.clone(), b.clone(), c.clone()];
+          if (uv1) tri.uv1 = [uv1.getX(ia), uv1.getY(ia), uv1.getX(ib), uv1.getY(ib), uv1.getX(ic), uv1.getY(ic)];
+          tris.push(tri);
           paper.box.expandByPoint(a).expandByPoint(b).expandByPoint(c);
         }
       }
@@ -117,13 +149,15 @@ export function initReader(opts) {
     const W = 2400, H = Math.round(W / spreadAspect);
     cv.width = W; cv.height = H;
     const g = cv.getContext('2d');
-    g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, H);
+    g.fillStyle = paperPattern(g); g.fillRect(0, 0, W, H);
     const img = new Image();
     img.onload = () => {
       const boxW = single ? W / 2 : W, boxX = single ? (onLeft ? 0 : W / 2) : 0;
       const s = Math.min(boxW / img.width, H / img.height);
       const w = img.width * s, h = img.height * s;
+      g.globalCompositeOperation = 'multiply';     // the paper's grain shows through the print
       g.drawImage(img, boxX + (boxW - w) / 2, (H - h) / 2, w, h);
+      g.globalCompositeOperation = 'source-over';
       t.needsUpdate = true;
     };
     img.src = `./${pagesDir}/${f}`;
@@ -172,12 +206,20 @@ export function initReader(opts) {
     mirrored.set(t, m);
     return m;
   };
-  const mat = (side) => new THREE.MeshBasicMaterial({ color: BLANK, side, toneMapped: false });
-  // Pages ignore scene lights (so text stays crisp), so they're dimmed to the
-  // room's level while lying on the desk and brought to full when reading.
+  // Pages are matte paper lit by the room (its baked light and the lamps), so
+  // on the desk they sit in the same light as the book. While reading, a soft
+  // glow lifts them to an easy-to-read paper white (never a glaring #fff).
+  const mat = (side) => new THREE.MeshStandardMaterial({
+    color: PAPER, side, roughness: 1, metalness: 0, emissive: 0xffffff, emissiveIntensity: 0 });
   const IDLE_SHADE = 0.42;
   let shade = IDLE_SHADE;
-  const tint = (m) => { if (m.map) m.color.setScalar(shade); else m.color.set(BLANK).multiplyScalar(shade); };
+  const tint = (m) => {
+    if (!m.isMeshStandardMaterial) { if (m.map) m.color.setScalar(shade); else m.color.set(BLANK).multiplyScalar(shade); return; }
+    m.color.set(m.map ? PAPER : BLANK);
+    if (m.emissiveMap !== m.map) { m.emissiveMap = m.map; m.needsUpdate = true; }
+    m.emissive.set(m.map ? 0xfff3e2 : BLANK);       // warm paper white, not blue-white
+    m.emissiveIntensity = READ_GLOW * (shade - IDLE_SHADE) / (1 - IDLE_SHADE);
+  };
   const setTex = (m, t) => {
     if (m.map !== (t || null)) { m.map = t || null; m.needsUpdate = true; }
     tint(m);
@@ -210,8 +252,16 @@ export function initReader(opts) {
     }
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-    const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({
-      color: BLANK, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    g.computeVertexNormals();                         // lit paper needs to know which way it faces
+    const pm = mat(THREE.FrontSide);
+    pm.polygonOffset = true; pm.polygonOffsetFactor = -2; pm.polygonOffsetUnits = -2;
+    // same baked light as the paper underneath
+    if (paper.light && list.length && list.every((t) => t.uv1)) {
+      g.setAttribute('uv1', new THREE.Float32BufferAttribute(list.flatMap((t) => t.uv1), 2));
+      pm.lightMap = paper.light.map;
+      pm.lightMapIntensity = paper.light.k;
+    }
+    const m = new THREE.Mesh(g, pm);
     if (MODEL) scene.add(m);
     return m;
   };
@@ -261,6 +311,7 @@ export function initReader(opts) {
     flipGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     flipGeo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     flipGeo.setIndex(idx);
+    flipGeo.computeVertexNormals();
     bendLeaf(0);
   }
 
@@ -299,6 +350,7 @@ export function initReader(opts) {
       z += Math.sin(phi) * du;
     }
     p.needsUpdate = true;
+    flipGeo.computeVertexNormals();
     flipGeo.computeBoundingSphere();
   }
   buildGeometry();

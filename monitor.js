@@ -10,7 +10,7 @@ import * as THREE from 'three';
        my heart     -> a "Key" password bar
        contact      -> a contact card (image)
        explore room -> back out to the desk view
-   - The picture gets a screen look: scanlines, a slight curve, RGB
+   - The picture gets a flat-panel look: a faint pixel grid, slight RGB
      fringing, flicker and a vignette.
 ------------------------------------------------------------------- */
 
@@ -56,6 +56,7 @@ export function initMonitor(opts) {
   // ---- screen material ----
   const mat = new THREE.ShaderMaterial({
     toneMapped: false,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,   // never flicker against the glass
     uniforms: {
       uTex: { value: tex },
       uTime: { value: 0 },
@@ -69,25 +70,18 @@ export function initMonitor(opts) {
     fragmentShader: /* glsl */`
       uniform sampler2D uTex; uniform float uTime; uniform float uCrop; uniform vec3 uHover; uniform float uBright;
       varying vec2 vUv;
-      vec2 curve(vec2 uv) {             // gentle barrel bulge
-        uv = uv * 2.0 - 1.0;
-        vec2 off = abs(uv.yx) / vec2(9.0, 7.0);
-        uv = uv + uv * off * off;
-        return uv * 0.5 + 0.5;
-      }
       void main() {
-        vec2 uv = curve(vUv);
-        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
+        // flat LCD panel: the picture runs right up to the bezel (no CRT bulge,
+        // which left dark curved corners inside the frame)
+        vec2 uv = vUv;
         vec2 tuv = vec2(0.5 + (uv.x - 0.5) * uCrop, uv.y);
         float ca = 0.0012;
         vec3 col;
         col.r = texture2D(uTex, tuv + vec2(ca, 0.0)).r;
         col.g = texture2D(uTex, tuv).g;
         col.b = texture2D(uTex, tuv - vec2(ca, 0.0)).b;
-        // scanlines + fine aperture grille
-        float scan = 0.88 + 0.12 * sin(uv.y * 900.0);
-        float grille = 0.94 + 0.06 * sin(uv.x * 1600.0);
-        col *= scan * grille;
+        // the faintest pixel grid (strong lines made a stripy moire from afar)
+        col *= (0.985 + 0.015 * sin(uv.y * 900.0)) * (0.99 + 0.01 * sin(uv.x * 1600.0));
         // rolling bar + flicker
         col *= 0.97 + 0.03 * sin(uv.y * 6.0 - uTime * 1.6);
         col *= 0.985 + 0.015 * sin(uTime * 53.0);
@@ -101,7 +95,7 @@ export function initMonitor(opts) {
         vec2 v = vUv * (1.0 - vUv);
         // max(): at the very edge v can dip a hair below 0, and pow() of a
         // negative is NaN, which the bloom pass smears into big black blocks
-        col *= pow(max(v.x * v.y * 16.0, 0.0), 0.18);
+        col *= 0.86 + 0.14 * pow(max(v.x * v.y * 16.0, 0.0), 0.35);   // soft, never black at the edge
         col = col * vec3(0.96, 0.98, 1.04) * uBright + vec3(0.006, 0.008, 0.014);
         gl_FragColor = vec4(clamp(col, 0.0, 4.0), 1.0);
       }`,

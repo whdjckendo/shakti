@@ -1420,22 +1420,25 @@ const paint = () => new Promise((r) => requestAnimationFrame(() => requestAnimat
     const onExit = () => { targetYaw = camera.rotation.y; targetPitch = camera.rotation.x; };
     const readers = {};
     const nb1 = root.getObjectByName('Notebook4');
+    // the notebooks' page paper: '_13' (grid paper, from Blender); older exports used '_10'
+    let PAPER_MAT = '_10';
+    if (nb1) nb1.traverse((o) => { if (o.isMesh && [].concat(o.material).some((m) => m && m.name === '_13')) PAPER_MAT = '_13'; });
     // All books keep the model book's curved shape; pages are printed on its paper.
     if (nb1) readers.book1 = initReader({
       scene, camera, renderer, bloomPass, bookObject: nb1, pagesDir: 'books/book1',
-      surface: 'model', paperMaterial: '_10', onExit });
+      surface: 'model', paperMaterial: PAPER_MAT, onExit });
     const nb2 = root.getObjectByName('Notebook1');
     if (nb2) readers.book2 = initReader({
       scene, camera, renderer, bloomPass, bookObject: nb2, pagesDir: 'books/book2',
-      surface: 'model', paperMaterial: '_10', onExit });
+      surface: 'model', paperMaterial: PAPER_MAT, onExit });
     const nb3 = root.getObjectByName('Notebook2');
     if (nb3) readers.book3 = initReader({
       scene, camera, renderer, bloomPass, bookObject: nb3, pagesDir: 'books/book3',
-      surface: 'model', paperMaterial: '_10', onExit });
+      surface: 'model', paperMaterial: PAPER_MAT, onExit });
     const nb4 = root.getObjectByName('Notebook3');
     if (nb4) readers.book4 = initReader({
       scene, camera, renderer, bloomPass, bookObject: nb4, pagesDir: 'books/book4',
-      surface: 'model', paperMaterial: '_10', onExit });
+      surface: 'model', paperMaterial: PAPER_MAT, onExit });
     // desk monitor: intro loop, click to zoom in and play, clickable buttons
     const screenMesh = root.getObjectByName('Mesh541_3');
     if (screenMesh) {
