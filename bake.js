@@ -12,8 +12,9 @@ import * as THREE from 'three';
                                  blue = monitor glow
    Light from separate sources simply adds up (superposition), so on screen:
      base x AMBIENT  +  each source x its switch level (0..1)
-   With every switch off only the monitor and AMBIENT (7 % of the fill's
-   energy) are left: a dark room, as it would be at night.
+   With every switch off only the monitor and AMBIENT are left: a dark
+   room where surfaces keep about 10 % of their lit brightness on screen
+   (measured on screen; the fill keeps 18 % of the energy Blender gave it).
    Soft shadows, bounce light and colour bleeding all come from the bake.
    The live lights stay, dimmed, for shine on glossy things and for the
    few objects made in code (curtain cloth, dust, glows).
@@ -22,7 +23,7 @@ import * as THREE from 'three';
 export const BAKE = {
   strength: 0.55,    // overall brightness of the baked light (1 = exactly as Blender lit it)
   lamps: 2.0,        // the switchable lights, relative to that
-  ambient: 0.07,     // the light no switch controls: 7 % of its energy
+  ambient: 0.18,     // the light no switch controls -> lights-off room at ~10 % visibility
   live: 0.25,        // how much of the old live lighting stays on top (lamps)
   monitor: 0.5,      // the monitor's glow (always on; 0.5 x lamps = as bright as in Blender)
 };
@@ -76,15 +77,22 @@ const loadTex = (url) => new Promise((res, rej) => new THREE.TextureLoader().loa
 }, undefined, rej));
 
 // Start downloading as early as possible (alongside the room model).
+// lightmap.json is always re-checked with the server, and the pictures are
+// asked for by a fingerprint of it: a browser can never mix a new bake's
+// numbers with an old bake's pictures from its cache.
+const fingerprint = (txt) => { let h = 5381; for (let i = 0; i < txt.length; i++) h = ((h * 33) ^ txt.charCodeAt(i)) >>> 0; return h.toString(36); };
 export function loadBake(dir = './models/') {
   if (off) return Promise.resolve(null);
-  return fetch(dir + 'lightmap.json')
-    .then((r) => (r.ok ? r.json() : Promise.reject(new Error('no lightmap.json'))))
-    .then((meta) => Promise.all([
-      loadTex(dir + 'lightmap-base.webp'),
-      loadTex(dir + 'lightmap-lamps.webp'),
-      meta.room ? loadTex(dir + 'lightmap-room.webp') : null,
-    ]).then(([base, lamps, room]) => ({ meta, base, lamps, room })))
+  return fetch(dir + 'lightmap.json', { cache: 'no-cache' })
+    .then((r) => (r.ok ? r.text() : Promise.reject(new Error('no lightmap.json'))))
+    .then((txt) => {
+      const meta = JSON.parse(txt), v = '?v=' + fingerprint(txt);
+      return Promise.all([
+        loadTex(dir + 'lightmap-base.webp' + v),
+        loadTex(dir + 'lightmap-lamps.webp' + v),
+        meta.room ? loadTex(dir + 'lightmap-room.webp' + v) : null,
+      ]).then(([base, lamps, room]) => ({ meta, base, lamps, room }));
+    })
     .catch((e) => { console.warn('bake: not used,', e.message); return null; });
 }
 
