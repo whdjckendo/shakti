@@ -10,7 +10,11 @@ import { RoomEnvironment } from './vendor/three/jsm/environments/RoomEnvironment
    - soft lamp shadows, rendered once (the room never moves)
    - ambient occlusion where objects meet (desktop only: it is heavy)
    - film grain, vignette and a hint of lens colour fringing
+      - (Felix-style) lamp light that pools instead of filling the room evenly,
+     a faint warm haze with distance, glowing air around each lamp, and a
+     film grade (warm highlights, cool shadows)
    Every part can be tuned from LOOK below, or switched off with ?flat.
+   Compare switches: ?nohaze ?nofog ?noglow ?falloff=1.15 ?fill=1
 ------------------------------------------------------------------- */
 export const LOOK = {
   exposure: 1.22,
@@ -22,7 +26,15 @@ export const LOOK = {
   aoIntensity: 0.5,
   grain: 0.045,
   vignette: 0.32,
-  fringe: 0.0012,
+  fringe: 0.0008,
+  // Felix-style atmosphere
+  haze: 0.12,           // soft warm air that thickens with distance (0 = off)
+  hazeColor: 0x2a1c12,
+  lampGlow: 0.32,       // glowing air around each lamp
+  lampGlowSize: 0.42,   // metres
+  falloff: 1.5,        // how fast lamp light fades with distance (old 1.15; real bulbs 2)
+  fill: 0.7,           // even "everywhere" light; lower = lamps make deeper pools
+  warmCool: 0.1,        // warm highlights, cool shadows
 };
 
 export function upgradeLook({ renderer, scene, camera, composer, lamps, coarse }) {
@@ -76,6 +88,56 @@ export function upgradeLook({ renderer, scene, camera, composer, lamps, coarse }
   });
   renderer.shadowMap.needsUpdate = true;
 
+  // 3a. less even fill light, so each lamp makes its own pool (Felix's room
+  // is mostly dark between the lamps); ?fill=1 restores the old balance
+  const fill = parseFloat((q.match(/[?&]fill=([\d.]+)/) || [])[1] || LOOK.fill);
+  scene.traverse((o) => { if (o.isHemisphereLight || o.isAmbientLight || o.isDirectionalLight) o.intensity *= fill; });
+  // lamp light fades a little faster with distance: bright near the lamp,
+  // dimmer across the room (same brightness 1 m away). ?falloff=1.15 = old
+  const falloff = parseFloat((q.match(/[?&]falloff=([\d.]+)/) || [])[1] || LOOK.falloff);
+  scene.traverse((o) => { if (o.isPointLight && o.decay < falloff) o.decay = falloff; });
+
+  // 3b. atmosphere: a faint warm haze that grows with distance, so far
+  // corners sink softly instead of staying evenly lit (?nohaze to compare)
+  const hazeGlows = [];
+  if (!/[?&]nohaze\b/.test(q)) {
+    if (LOOK.haze > 0 && !/[?&]nofog\b/.test(q)) scene.fog = new THREE.FogExp2(LOOK.hazeColor, LOOK.haze);
+    // glowing air around each lamp: a soft camera-facing disc
+    const c = document.createElement('canvas'); c.width = c.height = 128;
+    const g = c.getContext('2d');
+    const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    grad.addColorStop(0, 'rgba(255,214,160,1)');
+    grad.addColorStop(0.25, 'rgba(255,190,120,0.45)');
+    grad.addColorStop(0.6, 'rgba(255,170,100,0.1)');
+    grad.addColorStop(1, 'rgba(255,160,90,0)');
+    g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const geo = new THREE.PlaneGeometry(1, 1);
+    // centre each glow on the lamp itself (near the top, where the bulb is),
+    // not on its shadow light, which sits a little to one side
+    const glowAt = casters.map(({ light, node }) => {
+      if (!node) return light.getWorldPosition(new THREE.Vector3());
+      const b = new THREE.Box3().setFromObject(node);
+      const c = b.getCenter(new THREE.Vector3());
+      c.y = b.max.y - Math.min(0.12, (b.max.y - b.min.y) * 0.3);
+      return c;
+    });
+    if (!/[?&]noglow\b/.test(q)) for (const p of glowAt) {
+      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+        map: tex, transparent: true, opacity: LOOK.lampGlow, depthWrite: false,
+        blending: THREE.AdditiveBlending, fog: false,
+      }));
+      m.position.copy(p);
+      m.scale.setScalar(LOOK.lampGlowSize * 2);
+      m.renderOrder = 10;
+      m.userData.noShadow = true; m.userData.noAO = true;
+      m.raycast = () => {};            // never blocks clicks
+      scene.add(m);
+      hazeGlows.push(m);
+    }
+  }
+
   // 4. ambient occlusion (desktop only)
   let gtao = null;
   if (!coarse && !/[?&]noao\b/.test(q)) {
@@ -99,9 +161,10 @@ export function upgradeLook({ renderer, scene, camera, composer, lamps, coarse }
       uAspect: { value: 1 },
       uContrast: { value: LOOK.contrast },
       uSat: { value: LOOK.saturation },
+      uWarm: { value: LOOK.warmCool },
     },
     vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-    fragmentShader: `uniform sampler2D tDiffuse; uniform float uTime, uGrain, uVignette, uFringe, uAspect, uContrast, uSat; varying vec2 vUv;
+    fragmentShader: `uniform sampler2D tDiffuse; uniform float uTime, uGrain, uVignette, uFringe, uAspect, uContrast, uSat, uWarm; varying vec2 vUv;
       float hash(vec2 p) { p = fract(p * vec2(443.897, 441.423)); p += dot(p, p.yx + 19.19); return fract((p.x + p.y) * p.x); }
       void main() {
         vec2 d = vUv - 0.5;
@@ -110,6 +173,11 @@ export function upgradeLook({ renderer, scene, camera, composer, lamps, coarse }
         float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
         c = mix(vec3(l), c, uSat);                       // AgX is a little grey: give colour back
         c = (c - 0.5) * uContrast + 0.5;                 // and a touch of contrast
+        c = max(c, 0.0);
+        // split tone, like a film grade: shadows lean blue, highlights lean amber
+        float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        c += uWarm * (1.0 - smoothstep(0.0, 0.45, lum)) * vec3(-0.14, -0.02, 0.18);
+        c += uWarm * smoothstep(0.35, 1.0, lum) * vec3(0.22, 0.06, -0.2);
         c = max(c, 0.0);
         float r = length(d * vec2(uAspect, 1.0)) / max(uAspect, 1.0);
         c *= 1.0 - uVignette * smoothstep(0.32, 0.85, r);
@@ -120,13 +188,29 @@ export function upgradeLook({ renderer, scene, camera, composer, lamps, coarse }
   });
   composer.addPass(finish);
 
-  // Adaptive quality (idea from the 3d-web-pack perf auditor: measure, then
-  // cut the most expensive thing first). For ~4 s after the room is showing,
-  // average the frame time; a device that can't hold ~40 fps loses the AO,
-  // and if it is still slow, renders at a lower resolution.
+  // Adaptive quality: measure, then cut the cheapest-to-lose thing first.
+  // Losing the AO makes the room look flat and milky, so it goes last:
+  //   1. lighter AO (fewer samples)  2. slightly lower resolution  3. AO off
+  // Each step waits for a fresh ~3 s measurement.
   let last = 0, frames = 0, total = 0, stage = 0, started = 0, win = 0;
+  const SLOW = 26;                                             // ms per frame (~38 fps)
+  const step = (avg) => {
+    const ms = avg.toFixed(1) + ' ms';
+    if (stage === 0 && gtao && gtao.enabled) {
+      gtao.updateGtaoMaterial({ samples: 6 });
+      gtao.updatePdMaterial({ samples: 6, rings: 2 });
+      stage = 1; console.info('look: lighter AO, avg', ms); return;
+    }
+    if (stage <= 1) {
+      const pr = Math.min(renderer.getPixelRatio(), 1) * 0.85;
+      renderer.setPixelRatio(pr); composer.setPixelRatio && composer.setPixelRatio(pr);
+      stage = 2; console.info('look: pixel ratio', pr.toFixed(2) + ', avg', ms); return;
+    }
+    if (gtao && gtao.enabled) { gtao.enabled = false; console.info('look: AO off, avg', ms); }
+    stage = 3;
+  };
   const adapt = (now) => {
-    if (stage > 1 || document.hidden || document.getElementById('loading')) { last = now; return; }   // wait until the room is showing
+    if (stage > 2 || document.hidden || document.getElementById('loading')) { last = now; return; }   // wait until the room is showing
     if (!started) { started = now; last = now; return; }
     if (now - started < 1500) { last = now; return; }          // let the reveal settle
     const dt = now - last; last = now;
@@ -135,20 +219,27 @@ export function upgradeLook({ renderer, scene, camera, composer, lamps, coarse }
     frames++; total += dt;
     if (frames < 120 && now - win < 3000) return;              // 120 frames or 3 s, whichever first
     const avg = total / frames; frames = 0; total = 0;
-    if (avg < 24) { stage = 2; return; }                       // fast enough: done measuring
-    if (stage === 0 && gtao && gtao.enabled) { gtao.enabled = false; stage = 1; console.info('look: AO off, avg', avg.toFixed(1), 'ms'); return; }
-    renderer.setPixelRatio(1); composer.setPixelRatio && composer.setPixelRatio(1);
-    stage = 2; console.info('look: pixel ratio 1, avg', avg.toFixed(1), 'ms');
+    if (avg < SLOW) { console.info('look: smooth, avg', avg.toFixed(1), 'ms'); stage = 3; return; }
+    step(avg);
   };
 
   return {
     update(t) {
       adapt(performance.now());
+      for (const m of hazeGlows) {
+        m.quaternion.copy(camera.quaternion);
+        // a glow right next to the camera would cover the whole view in a veil:
+        // fade it out when closer than ~1.2 m
+        const d = m.position.distanceTo(camera.position);
+        m.material.opacity = LOOK.lampGlow * THREE.MathUtils.smoothstep(d, 0.7, 1.2);
+        m.visible = m.material.opacity > 0.002;
+      }
       finish.uniforms.uTime.value = reduceMotion() ? 0 : t * 0.73;
       finish.uniforms.uAspect.value = camera.aspect;
     },
     // anything moved for good (e.g. a door) -> redraw the shadows once
     refreshShadows() { renderer.shadowMap.needsUpdate = true; },
     gtao,
+    hazeGlows,
   };
 }
