@@ -14,6 +14,7 @@ import { initMusic } from './music.js';
 import { initFixtures } from './fixtures.js';
 import { upgradeLook } from './look.js';
 import { polishModel } from './polish.js';
+import { loadBake, applyBake } from './bake.js';
 let lookApi = null;
 import { initFocus } from './focus.js';
 import { liveCalendar, liveClock, liveDust, liveSmoke } from './live.js';
@@ -21,6 +22,7 @@ import { liveCalendar, liveClock, liveDust, liveSmoke } from './live.js';
 const liveUpdates = [];
 let musicApi = null;
 let fixturesApi = null;
+let bakeApi = null;   // baked Blender light (bake.js), null with ?nobake or no bake files
 let tipCleared = false;
 let bookApi = null;
 const notebookMeshes = {};   // "Notebook1".. -> [Mesh], handed to initBooks
@@ -866,6 +868,7 @@ const paint = () => new Promise((r) => requestAnimationFrame(() => requestAnimat
     setProgress(0.02);
     await paint();
     if (isGlb) {
+      const bakePromise = loadBake();   // baked light downloads alongside the room
       // room.glbz is room.glb gzipped ahead of time (Vercel doesn't compress
       // .glb files itself): ~30% less to download. Unpacked here in the browser;
       // anything unexpected falls back to the plain file.
@@ -884,6 +887,7 @@ const paint = () => new Promise((r) => requestAnimationFrame(() => requestAnimat
       await paint();
       const gltf = await new Promise((res, rej) => new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parse(buf, './models/', res, rej));
       root = gltf.scene;
+      bakeApi = applyBake(root, await bakePromise);   // before anything copies the room's materials
     } else {
     const [text, mtlText] = await Promise.all([
       fetchRoomText('./room.obj'),
@@ -1595,6 +1599,18 @@ const paint = () => new Promise((r) => requestAnimationFrame(() => requestAnimat
       ],
     });
     liveUpdates.push(() => lookApi.update(performance.now() / 1000));
+    if (bakeApi) {
+      // The baked light now does the lighting: soft shadows and bounce are in
+      // it. The live lights stay, dimmed, for shine and for the parts made in
+      // code; their live shadows would only double the baked ones.
+      scene.traverse((o) => {
+        if (!o.isLight) return;
+        o.intensity *= bakeApi.live;
+        if (o.userData.baseI !== undefined) o.userData.baseI *= bakeApi.live;
+      });
+      renderer.shadowMap.enabled = false;
+      liveUpdates.push(() => bakeApi.setLevels(fixturesApi.level('floor'), fixturesApi.level('table'), fixturesApi.level('bedside')));
+    }
     polish.afterLook && polish.afterLook();
   }
   setProgress(1);

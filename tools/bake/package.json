@@ -1,0 +1,12 @@
+{
+  "name": "room-bake-tools",
+  "private": true,
+  "type": "module",
+  "description": "Light-bake pipeline for the room (see run_bake.sh). Node 18+.",
+  "dependencies": {
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
+    "meshoptimizer": "^0.22.0"
+  }
+}
