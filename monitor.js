@@ -5,6 +5,7 @@ import * as THREE from 'three';
 
    - Until the visitor clicks the monitor, only the first 2 s loop.
    - Clicking it zooms the camera onto the screen and lets the video run.
+   - Leaving pauses it; coming back carries on from that exact moment.
    - Once the four buttons are on screen (from ~22 s) they're clickable:
        my work      -> back out, looking at the poster wall
        my heart     -> a "Key" password bar
@@ -52,6 +53,7 @@ export function initMonitor(opts) {
   const tex = new THREE.VideoTexture(video);
   tex.colorSpace = THREE.SRGBColorSpace;
   let started = false;
+  let resumeAt = null;         // where the visitor left the video
 
   // ---- screen material ----
   const mat = new THREE.ShaderMaterial({
@@ -257,7 +259,11 @@ export function initMonitor(opts) {
     content = withContent || null;
     mat.uniforms.uTex.value = content ? content.texture : tex;
     mat.uniforms.uHover.value.z = 0;
-    if (!content) { started = true; kick(); }
+    if (!content) {
+      started = true;
+      if (resumeAt !== null && Math.abs(video.currentTime - resumeAt) > 0.05) video.currentTime = resumeAt;
+      kick();
+    }
     home.p.copy(camera.position); home.q.copy(camera.quaternion);
     from.p.copy(home.p); from.q.copy(home.q);
     computeTarget();
@@ -267,6 +273,7 @@ export function initMonitor(opts) {
   }
   function close(lookAt) {
     if (mode !== 'on') return;
+    if (!content) { resumeAt = video.currentTime; video.pause(); }   // hold the frame they left on
     closeCards();
     ui.classList.remove('show', 'hot');
     window.__clickTip && window.__clickTip(null);

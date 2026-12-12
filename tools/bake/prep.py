@@ -39,9 +39,23 @@ for o in keep:
             o.data = o.data.copy()
         seen.add(o.data.name)
 
-# UV layouts: keep the texture UVs as the first layer (add an empty one where
-# there is none, so the lightmap is always the 2nd layer = TEXCOORD_1).
-for o in keep:
+# KEEP_LM=1: the model already has a lightmap layout (2nd UV layer) that the
+# site uses; re-bake onto it as it is (only the lightmap pictures change).
+import os
+KEEP = os.environ.get('KEEP_LM') == '1'
+if KEEP:
+    lm_objs = []
+    for o in keep:
+        me = o.data
+        if len(me.uv_layers) < 2:
+            continue                      # no lightmap on the site either: occluder only
+        me.uv_layers[1].name = 'Lightmap'
+        me.uv_layers.active = me.uv_layers[1]
+        me.uv_layers[0].active_render = True
+        lm_objs.append(o)
+    log('kept the existing lightmap layout on', len(lm_objs), 'meshes')
+    keep = lm_objs
+for o in ([] if KEEP else keep):
     me = o.data
     while len(me.uv_layers) > 1:          # an already-baked model: drop the old lightmap layout
         me.uv_layers.remove(me.uv_layers[-1])
@@ -55,35 +69,36 @@ for o in keep:
 # Unwrap at real-world size: the meshes are stored squashed/stretched
 # (quantised) with the scale on the object, so move the vertices into world
 # space for the unwrap, then put them back exactly as they were.
-import numpy as np
-saved = {}
-for o in keep:
-    me = o.data
-    co = np.zeros(len(me.vertices) * 3)
-    me.vertices.foreach_get('co', co)
-    saved[o.name] = co
-    me.transform(o.matrix_world)
-bpy.ops.object.select_all(action='DESELECT')
-for o in keep:
-    o.select_set(True)
-bpy.context.view_layer.objects.active = keep[0]
-bpy.ops.object.mode_set(mode='EDIT')
-bpy.ops.mesh.select_all(action='SELECT')
-log('smart uv project...')
-ANGLE = float(args[3]) if len(args) > 3 else 66.0
-bpy.ops.uv.smart_project(angle_limit=math.radians(ANGLE), island_margin=0.0,
-                         area_weight=0.0, correct_aspect=True, scale_to_bounds=False)
-# then pack every object's islands together into one atlas, ~4 px apart at
-# 4096 (smart_project's own margin wastes most of the sheet on tiny parts)
-log('pack islands...')
-bpy.ops.uv.select_all(action='SELECT')
-bpy.ops.uv.pack_islands(rotate=True, shape_method='CONCAVE',
-                        margin_method='FRACTION', margin=0.001)
-bpy.ops.object.mode_set(mode='OBJECT')
-for o in keep:
-    o.data.vertices.foreach_set('co', saved[o.name])
-    o.data.update()
-log('uv done')
+if not KEEP:
+    import numpy as np
+    saved = {}
+    for o in keep:
+        me = o.data
+        co = np.zeros(len(me.vertices) * 3)
+        me.vertices.foreach_get('co', co)
+        saved[o.name] = co
+        me.transform(o.matrix_world)
+    bpy.ops.object.select_all(action='DESELECT')
+    for o in keep:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = keep[0]
+    bpy.ops.object.mode_set(mode='EDIT')
+    bpy.ops.mesh.select_all(action='SELECT')
+    log('smart uv project...')
+    ANGLE = float(args[3]) if len(args) > 3 else 66.0
+    bpy.ops.uv.smart_project(angle_limit=math.radians(ANGLE), island_margin=0.0,
+                             area_weight=0.0, correct_aspect=True, scale_to_bounds=False)
+    # then pack every object's islands together into one atlas, ~4 px apart at
+    # 4096 (smart_project's own margin wastes most of the sheet on tiny parts)
+    log('pack islands...')
+    bpy.ops.uv.select_all(action='SELECT')
+    bpy.ops.uv.pack_islands(rotate=True, shape_method='CONCAVE',
+                            margin_method='FRACTION', margin=0.001)
+    bpy.ops.object.mode_set(mode='OBJECT')
+    for o in keep:
+        o.data.vertices.foreach_set('co', saved[o.name])
+        o.data.update()
+    log('uv done')
 
 # Lights + world from the user's Blender file (read only).
 with bpy.data.libraries.load(SRC_BLEND, link=False) as (src, dst):

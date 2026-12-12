@@ -22,7 +22,7 @@ echo "1/7 decode the site's model for Blender"
 echo "2/7 lightmap layout + lights"
 "$BLENDER" -b --factory-startup --python "$HERE/prep.py" -- "$WORK/room_plain.glb" "$REPO/room blender.blend" "$WORK/prep.blend"
 echo "3/7 bake (Cycles, GPU): base, floor, desk, bedside"
-for P in base floor desk bedside; do
+for P in base floor desk bedside fairy tube monitor; do
   "$BLENDER" -b "$WORK/prep.blend" --python "$HERE/bake.py" -- $P "$RES" "$SAMPLES" "$WORK/lm_$P.npy"
 done
 echo "4/7 clean up + encode the lightmaps"

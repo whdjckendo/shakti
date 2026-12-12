@@ -2,12 +2,17 @@
 
 Bakes the light falling on every surface (Cycles, on the GPU) into the
 shared "Lightmap" atlas made by prep.py. One run = one pass:
-  base     everything that is always on: windows, door, monitor, rope lights,
-           room fill, world. (the room with the three lamps switched off)
+  base     the room's own fill that no switch controls: windows, door, the
+           orange ceiling fill ('Area'), sky. The site keeps it at a few %.
   floor    only the floor lamp      (site switch 'floor',   Group6)
   desk     only the desk lamp       (site switch 'table',   Group5)
   bedside  only the bedside lamp    (site switch 'bedside', Group307)
-Light adds up, so the site shows base + each lamp x its switch level.
+  fairy    only the rope lights + fairy bulbs (site switch 'fairy')
+  tube     only the tube light: a cool strip light added here along
+           Tube_Light1 (site switch 'tube'; the .blend has no light there)
+  monitor  only the monitor's glow (always on)
+Light adds up (superposition), so the site shows the sum of the passes, each x
+its switch level. The 'Light' point light by the door is left out everywhere.
 Output: raw float pixels (.npy, linear light, no colour) for post.py.
 """
 import bpy, sys, math, time
@@ -22,6 +27,26 @@ def log(*a): print('[bake %s %5.0fs]' % (PASS, time.time() - t0), *a, flush=True
 LAMP_LIGHT = {'floor': 'floor lamp', 'desk': 'waste lamp', 'bedside': 'table lamp'}
 LAMP_MAT = {'floor': 'Translucent_Glass_Sky_Reflection', 'desk': 'Groundcover_Wood_Mix', 'bedside': '_88'}
 NEVER_GLOW = {'macbook_aluminium'}          # main.js switches this glow off too
+DROPPED = {'Light'}                          # stray white point light behind the floor lamp
+AMBIENT_LIGHTS = {'Area', 'door light', 'window corridor', 'window scenary'}
+FAIRY_MAT, MONITOR_MAT = '_Translucent_Glass_Gray_2', 'M_0137_Black'
+# which lights / glowing materials each pass keeps (everything else is off)
+is_rope = lambda n: n.startswith('rope light')
+PASS_LIGHT = {
+    'base': lambda n: n in AMBIENT_LIGHTS,
+    'fairy': is_rope,
+    'tube': lambda n: n == 'tube strip',
+    'monitor': lambda n: n == 'monitor',
+    **{k: (lambda v: (lambda n: n == v))(v) for k, v in LAMP_LIGHT.items()},
+}
+SWITCHED_MATS = set(LAMP_MAT.values()) | {FAIRY_MAT, MONITOR_MAT} | NEVER_GLOW
+PASS_GLOW = {
+    'base': lambda m: m not in SWITCHED_MATS,       # small decorative glows stay in the fill
+    'fairy': lambda m: m == FAIRY_MAT,
+    'tube': lambda m: False,
+    'monitor': lambda m: m == MONITOR_MAT,
+    **{k: (lambda v: (lambda m: m == v))(v) for k, v in LAMP_MAT.items()},
+}
 
 scene = bpy.context.scene
 scene.render.engine = 'CYCLES'
@@ -55,33 +80,38 @@ for n in ('Mesh285', 'Mesh286', 'Mesh287'):
         o.matrix_world = R @ o.matrix_world
 log('door closed by %.1f deg' % math.degrees(phi))
 
+# The tube light: a 1.3 m cool-white strip on the wall along Tube_Light1,
+# shining into the room (-X). (Blender units: x 29.4-30.0, y 5.9-18.6, z ~20)
+if PASS == 'tube':
+    ld = bpy.data.lights.new('tube strip', 'AREA')
+    ld.shape = 'RECTANGLE'; ld.size = 0.5; ld.size_y = 12.4
+    ld.energy = 600.0; ld.color = (0.9, 0.95, 1.0)
+    lo = bpy.data.objects.new('tube strip', ld)
+    lo.location = (29.25, 12.24, 19.95)
+    lo.rotation_euler = (0.0, math.radians(90.0), 0.0)     # local -Z (emit) -> world -X
+    scene.collection.objects.link(lo)
+
 # Lights for this pass
-lamp_names = set(LAMP_LIGHT.values())
+keep_light = PASS_LIGHT[PASS]
 for o in scene.objects:
     if o.type != 'LIGHT':
         continue
-    if PASS == 'base':
-        o.hide_render = o.name in lamp_names
-    else:
-        o.hide_render = o.name != LAMP_LIGHT[PASS]
+    o.hide_render = o.name in DROPPED or not keep_light(o.name)
+log('lights on:', sorted(o.name for o in scene.objects if o.type == 'LIGHT' and not o.hide_render))
 if PASS != 'base' and scene.world:
     for n in scene.world.node_tree.nodes:
         if n.type == 'BACKGROUND':
             n.inputs['Strength'].default_value = 0.0
 
 # Glowing materials for this pass
-lamp_mats = set(LAMP_MAT.values())
+keep_glow = PASS_GLOW[PASS]
 for m in bpy.data.materials:
     if not m.node_tree:
         continue
     for n in m.node_tree.nodes:
         if n.type != 'BSDF_PRINCIPLED':
             continue
-        if PASS == 'base':
-            off = m.name in lamp_mats or m.name in NEVER_GLOW
-        else:
-            off = m.name != LAMP_MAT[PASS]
-        if off:
+        if not keep_glow(m.name):
             n.inputs['Emission Strength'].default_value = 0.0
 
 # Target image in every material, made the active node so bake writes there

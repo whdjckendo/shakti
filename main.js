@@ -14,7 +14,7 @@ import { initMusic } from './music.js';
 import { initFixtures } from './fixtures.js';
 import { upgradeLook } from './look.js';
 import { polishModel } from './polish.js';
-import { loadBake, applyBake } from './bake.js';
+import { loadBake, applyBake, BAKE } from './bake.js';
 let lookApi = null;
 import { initFocus } from './focus.js';
 import { liveCalendar, liveClock, liveDust, liveSmoke } from './live.js';
@@ -1606,13 +1606,25 @@ const paint = () => new Promise((r) => requestAnimationFrame(() => requestAnimat
       // The baked light now does the lighting: soft shadows and bounce are in
       // it. The live lights stay, dimmed, for shine and for the parts made in
       // code; their live shadows would only double the baked ones.
+      // Lights a switch controls (they carry baseI) keep their share; the
+      // always-on fills (sky light, key/rim, bounce, washes) are part of the
+      // room's ambient and drop to the same small share as the baked fill.
+      const amb = bakeApi.hasRoom ? BAKE.ambient : 1;
       scene.traverse((o) => {
         if (!o.isLight) return;
-        o.intensity *= bakeApi.live;
-        if (o.userData.baseI !== undefined) o.userData.baseI *= bakeApi.live;
+        if (o.userData.baseI !== undefined) { o.intensity *= bakeApi.live; o.userData.baseI *= bakeApi.live; }
+        else o.intensity *= bakeApi.live * amb;
       });
       renderer.shadowMap.enabled = false;
-      liveUpdates.push(() => bakeApi.setLevels(fixturesApi.level('floor'), fixturesApi.level('table'), fixturesApi.level('bedside')));
+      // reflections of the room are only as bright as the light in it
+      const envBase = scene.environmentIntensity ?? 1;
+      liveUpdates.push(() => {
+        const f = fixturesApi.level('floor'), t = fixturesApi.level('table'), b = fixturesApi.level('bedside');
+        const fy = fixturesApi.has('fairy') ? fixturesApi.level('fairy') : 1;
+        const tu = fixturesApi.has('tube') ? fixturesApi.level('tube') : 0;
+        bakeApi.setLevels(f, t, b, fy, tu);
+        scene.environmentIntensity = envBase * Math.min(1, amb + 0.4 * f + 0.25 * t + 0.3 * b + 0.15 * fy + 0.4 * tu);
+      });
     }
     polish.afterLook && polish.afterLook();
   }

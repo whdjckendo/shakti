@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { gsap } from 'gsap';
 
 /* ------------------------------------------------------------------
    Open-book reader for the Blender room.
@@ -9,10 +10,13 @@ import * as THREE from 'three';
    on the right like a real first page; then 2|3, 4|5, …
 
    Next: click the right half, → key, or ›.  Back: left half, ← key, or ‹.
-   Leave: ×, Esc.
+   Zoom: scroll / pinch (toward the pointer), double-click, + / − keys;
+   drag to look around. Zooming loads a sharp copy of the spread
+   (books/bookN/hi/). Leave: ×, Esc. The book reopens where you left it.
 ------------------------------------------------------------------- */
 
-const FILL = 0.85;           // book covers 85% of the screen
+const FILL = 0.90;           // the open spread covers 90% of the screen
+const MAX_ZOOM = 5;
 const CAM_DUR = 1.1;
 const camDur = () => (document.documentElement.classList.contains('reduce-motion') ? 0.05 : CAM_DUR);
 const FLIP_DUR = 0.8;
@@ -141,12 +145,13 @@ export function initReader(opts) {
   const files = new Map();
   // Model mode: each image is fitted (not stretched) onto the book's spread,
   // with white space around it if the proportions differ.
-  const paddedTex = (f, single, onLeft) => {
+  const HI_W = Math.min(renderer.capabilities.maxTextureSize, matchMedia('(pointer: coarse)').matches ? 4096 : 6144);
+  const paddedTex = (f, single, onLeft, hi = false, onReady = null) => {
     const cv = document.createElement('canvas');
     const t = new THREE.CanvasTexture(cv);
     const spreadAspect = paper.size.z / paper.size.x;
     // fixed size up front: the GPU texture can't grow once it's been created
-    const W = 2400, H = Math.round(W / spreadAspect);
+    const W = hi ? HI_W : 2400, H = Math.round(W / spreadAspect);
     cv.width = W; cv.height = H;
     const g = cv.getContext('2d');
     g.fillStyle = paperPattern(g); g.fillRect(0, 0, W, H);
@@ -159,8 +164,10 @@ export function initReader(opts) {
       g.drawImage(img, boxX + (boxW - w) / 2, (H - h) / 2, w, h);
       g.globalCompositeOperation = 'source-over';
       t.needsUpdate = true;
+      if (onReady) onReady(t);
     };
-    img.src = `./${pagesDir}/${f}`;
+    img.src = hi ? `./${pagesDir}/hi/${f}` : `./${pagesDir}/${f}`;
+    if (hi) { t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = aniso; }
     return t;
   };
   const fileTex = (f, single, onLeft) => {
@@ -360,6 +367,7 @@ export function initReader(opts) {
   let maxSpread = 0;
   let spread = 1;
   let startSpread = 0;
+  const PAGE_KEY = 'book-page:' + pagesDir;
   const leftOf = (s) => 2 * s;
   const rightOf = (s) => 2 * s + 1;
   function show(s) {
@@ -368,6 +376,7 @@ export function initReader(opts) {
     setTex(surfL.material, spreadTexOf(leftOf(s)) || spreadTexOf(rightOf(s)));
     setTex(surfR.material, spreadTexOf(rightOf(s)) || spreadTexOf(leftOf(s)));
     [leftOf(s + 1), rightOf(s + 1), leftOf(s - 1), rightOf(s - 1)].forEach((n) => load(n));
+    if (halves.length) try { localStorage.setItem(PAGE_KEY, String(s)); } catch (e) { /* private mode */ }
     updateUi();
   }
   fetch(`./${pagesDir}/pages.json`).then((r) => r.json()).then((j) => {
@@ -379,7 +388,10 @@ export function initReader(opts) {
       else halves.push({ file: p.file, side: 'full' });
     }
     maxSpread = Math.ceil(halves.length / 2) - 1;
-    startSpread = 0;   // always open on the first page (the cover, if there is one)
+    // reopen where the visitor left this book (first page on a first visit)
+    let saved = 0;
+    try { saved = parseInt(localStorage.getItem(PAGE_KEY), 10) || 0; } catch (e) { /* private mode */ }
+    startSpread = Math.max(0, Math.min(maxSpread, saved));
     spread = startSpread;
     show(spread);
   }).catch(() => {});
@@ -420,10 +432,16 @@ export function initReader(opts) {
   ui.querySelector('.rx').addEventListener('click', (e) => { e.stopPropagation(); close(); });
   btnPrev.addEventListener('click', (e) => { e.stopPropagation(); turn(-1); });
   btnNext.addEventListener('click', (e) => { e.stopPropagation(); turn(1); });
-  ui.addEventListener('click', (e) => { turn(e.clientX > innerWidth / 2 ? 1 : -1); });
+  ui.addEventListener('click', (e) => {
+    if (dragged || zoom.z > 1.02) return;          // a drag, or looking at details: no page turn
+    turn(e.clientX > innerWidth / 2 ? 1 : -1);
+  });
   addEventListener('keydown', (e) => {
     if (mode === 'off') return;
     if (e.code === 'Escape') close();
+    else if (e.key === '+' || e.key === '=') zoomBy(1.5, innerWidth / 2, innerHeight / 2);
+    else if (e.key === '-' || e.key === '_') zoomBy(1 / 1.5, innerWidth / 2, innerHeight / 2);
+    else if (e.key === '0') zoomTo(1, innerWidth / 2, innerHeight / 2);
     else if (e.code === 'ArrowRight' || e.code === 'KeyD' || e.code === 'Space') turn(1);
     else if (e.code === 'ArrowLeft' || e.code === 'KeyA') turn(-1);
   });
@@ -434,6 +452,8 @@ export function initReader(opts) {
     if (mode !== 'read' || flip) return;
     const to = spread + dir;
     if (to < 0 || to > maxSpread) return;
+    if (zoom.z > 1.001) { zoomTo(1, innerWidth / 2, innerHeight / 2, 0.25); }
+    dropHi();
     if (dir > 0) {
       // lifting the current right page; underneath is the next right page
       setTex(flipFront.material, load(rightOf(spread)));
@@ -462,8 +482,9 @@ export function initReader(opts) {
   function computeTarget() {
     const fov = 50;
     const tanV = Math.tan(THREE.MathUtils.degToRad(fov) / 2);
-    const bookW = MODEL ? paper.size.z * 1.08 : PW * 2 + 0.012, bookH = MODEL ? paper.size.x * 1.08 : PAGE_H + 0.012;
+    const bookW = MODEL ? paper.size.z : PW * 2 + 0.012, bookH = MODEL ? paper.size.x : PAGE_H + 0.012;
     const d = Math.max(bookH / (FILL * 2 * tanV), bookW / (FILL * 2 * tanV * camera.aspect));
+    zoom.D = d; zoom.W = bookW; zoom.H = bookH; zoom.tanV = tanV;
     target.p.copy(center).add(new THREE.Vector3(0, d, 0));
     dummy.position.copy(target.p);
     dummy.up.set(-1, 0, 0);            // top of the page at the top of the screen
@@ -475,6 +496,7 @@ export function initReader(opts) {
 
   function open() {
     if (mode !== 'off') return false;
+    zoom.z = 1; zoom.pan.copy(center);
     home.p.copy(camera.position); home.q.copy(camera.quaternion); home.fov = camera.fov;
     from.p.copy(home.p); from.q.copy(home.q); from.fov = home.fov;
     computeTarget();
@@ -489,7 +511,125 @@ export function initReader(opts) {
     from.p.copy(camera.position); from.q.copy(camera.quaternion); from.fov = camera.fov;
     mode = 'out'; t = 0;
   }
-  addEventListener('resize', () => { if (mode === 'read') { computeTarget(); camera.position.copy(target.p); } });
+  addEventListener('resize', () => { if (mode === 'read') { computeTarget(); clampPan(zoom.pan, zoom.z); applyZoom(); } });
+
+  // ---- zoom + pan while reading ----
+  // Zooming narrows the lens (like a telephoto) rather than moving closer, so
+  // the page never slips inside the camera's near clipping distance; panning
+  // slides the camera sideways above the page.
+  const zoom = { z: 1, pan: new THREE.Vector3(), D: 1, W: 1, H: 1, tanV: 0.4 };
+  const axR = new THREE.Vector3(), axU = new THREE.Vector3();
+  const axes = () => { axR.set(1, 0, 0).applyQuaternion(target.q); axU.set(0, 1, 0).applyQuaternion(target.q); };
+  function clampPan(p, z) {
+    axes();
+    const d = zoom.D / z, halfV = d * zoom.tanV, halfH = halfV * camera.aspect;
+    const off = p.clone().sub(center);
+    const x = THREE.MathUtils.clamp(off.dot(axR), -Math.max(0, zoom.W / 2 - halfH), Math.max(0, zoom.W / 2 - halfH));
+    const y = THREE.MathUtils.clamp(off.dot(axU), -Math.max(0, zoom.H / 2 - halfV), Math.max(0, zoom.H / 2 - halfV));
+    p.copy(center).addScaledVector(axR, x).addScaledVector(axU, y);
+  }
+  function applyZoom() {
+    if (mode !== 'read') return;
+    camera.position.copy(zoom.pan).add(new THREE.Vector3(0, zoom.D, 0));
+    camera.quaternion.copy(target.q);
+    camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(zoom.tanV / zoom.z));
+    camera.updateProjectionMatrix();
+    if (zoom.z > 1.1) ensureHi();
+  }
+  // the page point under a screen position, at zoom z
+  function pointAt(cx, cy, z, pan) {
+    axes();
+    const d = zoom.D / z, x = (cx / innerWidth) * 2 - 1, y = 1 - (cy / innerHeight) * 2;
+    return pan.clone().addScaledVector(axR, x * d * zoom.tanV * camera.aspect).addScaledVector(axU, y * d * zoom.tanV);
+  }
+  function zoomTo(z, cx, cy, dur = 0.35) {
+    if (mode !== 'read') return;
+    z = THREE.MathUtils.clamp(z, 1, MAX_ZOOM);
+    // keep the detail under the pointer where it is while zooming
+    const P = pointAt(cx, cy, zoom.z, zoom.pan);
+    const d = zoom.D / z, x = (cx / innerWidth) * 2 - 1, y = 1 - (cy / innerHeight) * 2;
+    const pan = P.addScaledVector(axR, -x * d * zoom.tanV * camera.aspect).addScaledVector(axU, -y * d * zoom.tanV);
+    clampPan(pan, z);
+    gsap.to(zoom, { z, duration: dur, ease: 'power2.out', overwrite: true, onUpdate: applyZoom });
+    gsap.to(zoom.pan, { x: pan.x, y: pan.y, z: pan.z, duration: dur, ease: 'power2.out', overwrite: true });
+  }
+  const zoomBy = (k, cx, cy) => zoomTo((gsap.getProperty(zoom, 'z') || zoom.z) * k, cx, cy);
+  ui.addEventListener('wheel', (e) => {
+    if (mode !== 'read' || e.target.closest('button')) return;
+    e.preventDefault();
+    zoomBy(Math.exp(-e.deltaY * 0.0018), e.clientX, e.clientY);
+  }, { passive: false });
+  ui.addEventListener('dblclick', (e) => {
+    if (mode !== 'read' || e.target.closest('button')) return;
+    zoomTo(zoom.z > 1.2 ? 1 : 2.5, e.clientX, e.clientY);
+  });
+  // drag to pan (mouse or one finger), pinch to zoom (two fingers)
+  const ptrs = new Map();
+  let dragged = false, pinch0 = 0, z0 = 1;
+  ui.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button')) return;
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    dragged = false;
+    if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); z0 = zoom.z; }
+  });
+  addEventListener('pointermove', (e) => {
+    const p = ptrs.get(e.pointerId);
+    if (!p || mode !== 'read') return;
+    const dx = e.clientX - p.x, dy = e.clientY - p.y;
+    p.x = e.clientX; p.y = e.clientY;
+    if (ptrs.size === 2) {
+      const [a, b] = [...ptrs.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinch0 > 0) zoomTo(z0 * dist / pinch0, (a.x + b.x) / 2, (a.y + b.y) / 2, 0.08);
+      dragged = true;
+      return;
+    }
+    if (Math.abs(dx) + Math.abs(dy) > 0) {
+      if (Math.abs(dx) + Math.abs(dy) > 2) dragged = true;
+      if (zoom.z <= 1.001) return;
+      axes();
+      const d = zoom.D / zoom.z;
+      gsap.killTweensOf(zoom.pan);
+      zoom.pan.addScaledVector(axR, -dx / innerWidth * 2 * d * zoom.tanV * camera.aspect)
+        .addScaledVector(axU, dy / innerHeight * 2 * d * zoom.tanV);
+      clampPan(zoom.pan, zoom.z);
+      applyZoom();
+    }
+  });
+  const lift = (e) => { ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch0 = 0; };
+  addEventListener('pointerup', lift);
+  addEventListener('pointercancel', lift);
+
+  // ---- sharp copy of the open spread, made when the visitor zooms in ----
+  let hi = null;            // { spread, L, R }
+  function hiTexOf(i, done) {
+    const h = halves[i];
+    if (!h) return null;
+    return paddedTex(h.file, h.side === 'full', i % 2 === 0, true, done);
+  }
+  function ensureHi() {
+    if (!MODEL || (hi && hi.spread === spread) || flip) return;
+    dropHi();
+    const s = spread;
+    const li = halves[leftOf(s)] ? leftOf(s) : rightOf(s), ri = halves[rightOf(s)] ? rightOf(s) : leftOf(s);
+    const same = halves[li] && halves[ri] && halves[li].file === halves[ri].file;   // one picture across both pages
+    const cur = { spread: s, L: null, R: null };
+    hi = cur;
+    const put = () => {
+      if (hi !== cur || mode !== 'read' || flip) return;
+      if (cur.L && cur.L.userData.ready) setTex(surfL.material, cur.L);
+      if (cur.R && cur.R.userData.ready) setTex(surfR.material, cur.R);
+    };
+    cur.L = hiTexOf(li, (t) => { t.userData.ready = true; put(); });
+    cur.R = same ? cur.L : hiTexOf(ri, (t) => { t.userData.ready = true; put(); });
+  }
+  function dropHi() {
+    if (!hi) return;
+    const old = hi; hi = null;
+    if (surfL.material.map === old.L || surfR.material.map === old.R) show(spread);
+    old.L && old.L.dispose();
+    old.R && old.R !== old.L && old.R.dispose();
+  }
 
   function update(dt) {
     if (mode === 'in' || mode === 'out') {
@@ -508,7 +648,8 @@ export function initReader(opts) {
           mode = 'off';
           document.body.classList.remove('reading');
           onTop(false);
-          spread = startSpread; show(spread);
+          startSpread = spread;           // the book stays open where it was left
+          dropHi(); show(spread);
           camera.rotation.setFromQuaternion(home.q, 'YXZ');
           onExit && onExit();
         }

@@ -1,10 +1,11 @@
 """Step 4 of the light bake (run by run_bake.sh).
 
-Turns the four raw bakes into two small images for the website:
-  lightmap-base.webp   colour light of the room with the lamps off
+Turns the raw bakes into small images for the website:
+  lightmap-base.webp   colour light of the room's own fill (no switch)
   lightmap-lamps.webp  red = floor lamp, green = desk lamp, blue = bedside
                        lamp (brightness only; the colour of each lamp's light
                        is stored in lightmap.json and put back in the shader)
+  lightmap-room.webp   red = fairy lights, green = tube light, blue = monitor
 Each is cleaned of render grain (Intel Open Image Denoise, built into
 Blender), halved to the shipping size, and stored with an sRGB curve so dark
 corners keep detail in 8 bits. lightmap.json holds the scale factors.
@@ -85,14 +86,24 @@ save(srgb(base / bs), 'lightmap-base.webp')
 meta['baseScale'] = bs
 
 lum = lambda x: x @ np.array([0.2126, 0.7152, 0.0722], np.float32)
-chans, scales, tints = [], [], []
-for p in ('floor', 'desk', 'bedside'):
-    x = load(p)
-    L = lum(x)
-    tint = x.reshape(-1, 3).sum(0) / max(L.sum(), 1e-6)     # average colour of this lamp's light
-    s = float(np.percentile(L[covered], 99.8))
-    chans.append(srgb(L / s)); scales.append(s); tints.append([round(float(t), 4) for t in tint])
-save(np.stack(chans, axis=2), 'lightmap-lamps.webp')
+def pack(passes, fname):
+    """Three switchable lights in one picture: brightness per channel; each
+    light's colour goes back in from lightmap.json."""
+    chans, scales, tints = [], [], []
+    for p in passes:
+        x = load(p)
+        L = lum(x)
+        tint = x.reshape(-1, 3).sum(0) / max(L.sum(), 1e-6)     # average colour of this light
+        s = max(float(np.percentile(L[covered], 99.8)), 1e-6)
+        chans.append(srgb(L / s)); scales.append(s); tints.append([round(float(t), 4) for t in tint])
+    save(np.stack(chans, axis=2), fname)
+    return scales, tints
+
+scales, tints = pack(('floor', 'desk', 'bedside'), 'lightmap-lamps.webp')
 meta.update(lampScale=scales, lampTint=tints, lamps=['floor', 'table', 'bedside'])
+import os
+if all(os.path.exists(SRC + '/lm_%s.npy' % p) for p in ('fairy', 'tube', 'monitor')):
+    scales, tints = pack(('fairy', 'tube', 'monitor'), 'lightmap-room.webp')
+    meta.update(roomScale=scales, roomTint=tints, room=['fairy', 'tube', 'monitor'])
 json.dump(meta, open(OUT_DIR + '/lightmap.json', 'w'), indent=1)
 log('meta', meta)
