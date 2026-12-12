@@ -13,6 +13,7 @@ import { initMonitor } from './monitor.js';
 import { initMusic } from './music.js';
 import { initFixtures } from './fixtures.js';
 import { upgradeLook } from './look.js';
+import { polishModel } from './polish.js';
 let lookApi = null;
 import { initFocus } from './focus.js';
 import { liveCalendar, liveClock, liveDust, liveSmoke } from './live.js';
@@ -1582,15 +1583,19 @@ const paint = () => new Promise((r) => requestAnimationFrame(() => requestAnimat
       scene.traverse((o) => { if (o.isPointLight) { const d = o.getWorldPosition(new THREE.Vector3()).distanceTo(c); if (d < bd) { bd = d; best = o; } } });
       return bd < 0.6 ? best : null;
     };
+    // fixes for curtain, guitar tuners, lamp pole (polish.js)
+    const polish = polishModel({ scene, root });
+    liveUpdates.push((dt) => polish.update(dt));
     lookApi = upgradeLook({
       renderer, scene, camera, composer, coarse: COARSE,
       lamps: [
-        { light: floorFrost[0], node: root.getObjectByName('Group6') },
-        { light: deskFrost[0], node: root.getObjectByName('Group5') },
-        { light: nearestLight(root.getObjectByName('Group307')), node: root.getObjectByName('Group307') },
+        { light: floorFrost[0], node: root.getObjectByName('Group6'), level: () => fixturesApi.level('floor') },
+        { light: deskFrost[0], node: root.getObjectByName('Group5'), level: () => fixturesApi.level('table') },
+        { light: nearestLight(root.getObjectByName('Group307')), node: root.getObjectByName('Group307'), level: () => fixturesApi.level('bedside') },
       ],
     });
     liveUpdates.push(() => lookApi.update(performance.now() / 1000));
+    polish.afterLook && polish.afterLook();
   }
   setProgress(1);
   if (loadText) loadText.className = 'goes';

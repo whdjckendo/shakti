@@ -24,9 +24,9 @@ export const LOOK = {
   shadowMap: 1024,
   aoRadius: 0.14,       // metres
   aoIntensity: 0.5,
-  grain: 0.045,
+  grain: 0.03,
   vignette: 0.32,
-  fringe: 0.0008,
+  fringe: 0,            // colour fringing at the edges: off, it read as warping
   // Felix-style atmosphere
   haze: 0.12,           // soft warm air that thickens with distance (0 = off)
   hazeColor: 0x2a1c12,
@@ -123,7 +123,7 @@ export function upgradeLook({ renderer, scene, camera, composer, lamps, coarse }
       c.y = b.max.y - Math.min(0.12, (b.max.y - b.min.y) * 0.3);
       return c;
     });
-    if (!/[?&]noglow\b/.test(q)) for (const p of glowAt) {
+    if (!/[?&]noglow\b/.test(q)) glowAt.forEach((p, i) => {
       const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
         map: tex, transparent: true, opacity: LOOK.lampGlow, depthWrite: false,
         blending: THREE.AdditiveBlending, fog: false,
@@ -134,8 +134,9 @@ export function upgradeLook({ renderer, scene, camera, composer, lamps, coarse }
       m.userData.noShadow = true; m.userData.noAO = true;
       m.raycast = () => {};            // never blocks clicks
       scene.add(m);
+      m.userData.level = casters[i].level || (() => 1);   // follows the lamp's switch
       hazeGlows.push(m);
-    }
+    });
   }
 
   // 4. ambient occlusion (desktop only)
@@ -202,9 +203,12 @@ export function upgradeLook({ renderer, scene, camera, composer, lamps, coarse }
       stage = 1; console.info('look: lighter AO, avg', ms); return;
     }
     if (stage <= 1) {
-      const pr = Math.min(renderer.getPixelRatio(), 1) * 0.85;
-      renderer.setPixelRatio(pr); composer.setPixelRatio && composer.setPixelRatio(pr);
-      stage = 2; console.info('look: pixel ratio', pr.toFixed(2) + ', avg', ms); return;
+      // never below 1: under that the room looks pixelated
+      if (renderer.getPixelRatio() > 1) {
+        renderer.setPixelRatio(1); composer.setPixelRatio && composer.setPixelRatio(1);
+        stage = 2; console.info('look: pixel ratio 1, avg', ms); return;
+      }
+      stage = 2;
     }
     if (gtao && gtao.enabled) { gtao.enabled = false; console.info('look: AO off, avg', ms); }
     stage = 3;
@@ -223,6 +227,20 @@ export function upgradeLook({ renderer, scene, camera, composer, lamps, coarse }
     step(avg);
   };
 
+  // ?pick (testing): click anything to log what it is
+  if (/[?&]pick\b/.test(q)) {
+    const rc = new THREE.Raycaster();
+    addEventListener('pointerdown', (e) => {
+      rc.setFromCamera(new THREE.Vector2(e.clientX / innerWidth * 2 - 1, -e.clientY / innerHeight * 2 + 1), camera);
+      const h = rc.intersectObjects(scene.children, true).find((x) => x.object.visible && x.object.isMesh);
+      if (!h) return;
+      const chain = []; for (let o = h.object; o && o !== scene; o = o.parent) chain.push(o.name);
+      const mt = [].concat(h.object.material)[h.face ? h.face.materialIndex || 0 : 0] || {};
+      const bb = new THREE.Box3().setFromObject(h.object).getSize(new THREE.Vector3());
+      console.info('PICK', chain.slice(0, 6).join(' < '), '| mat', mt.name, mt.type, 'map', !!mt.map, 'col', mt.color && mt.color.getHexString(), 'op', mt.opacity, 'po', mt.polygonOffset, 'tr', mt.transparent, 'size', bb.toArray().map((v) => v.toFixed(3)).join('x'));
+    });
+  }
+
   return {
     update(t) {
       adapt(performance.now());
@@ -231,10 +249,11 @@ export function upgradeLook({ renderer, scene, camera, composer, lamps, coarse }
         // a glow right next to the camera would cover the whole view in a veil:
         // fade it out when closer than ~1.2 m
         const d = m.position.distanceTo(camera.position);
-        m.material.opacity = LOOK.lampGlow * THREE.MathUtils.smoothstep(d, 0.7, 1.2);
+        m.material.opacity = LOOK.lampGlow * THREE.MathUtils.smoothstep(d, 0.7, 1.2) * m.userData.level();
         m.visible = m.material.opacity > 0.002;
       }
-      finish.uniforms.uTime.value = reduceMotion() ? 0 : t * 0.73;
+      // grain changes 12 times a second, like film, not every frame (that read as flicker)
+      finish.uniforms.uTime.value = reduceMotion() ? 0 : Math.floor(t * 12) * 0.0613;
       finish.uniforms.uAspect.value = camera.aspect;
     },
     // anything moved for good (e.g. a door) -> redraw the shadows once
